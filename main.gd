@@ -1,7 +1,16 @@
 extends Node3D
-## Low Poly Racer - a small low-poly 3D arcade racing game.
-## Everything (track, cars, trees, mountains, HUD, sounds) is generated in code.
+## 瀬戸内グランプリ (Low Poly Racer) - a small low-poly 3D arcade racing game.
+## Everything (track, cars, sea, islands, HUD, sounds) is generated in code.
 ## Race 5 rival cars over 3 laps. Phone touch buttons + PC keyboard.
+## Japanese UI font: subset of Noto Sans CJK JP Bold (OFL), embedded as
+## base64 text in jp_font.gd so the published source stays text-only.
+
+const JpFont := preload("res://jp_font.gd")
+
+const NAVY := Color(0.05, 0.16, 0.34)
+const NAVY_PANEL := Color(0.04, 0.14, 0.30, 0.82)
+const YELLOW := Color(1.0, 0.78, 0.08)
+const SKY_BLUE := Color(0.55, 0.82, 0.97)
 
 enum State { TITLE, COUNTDOWN, RACING, PAUSED, FINISHED }
 
@@ -59,6 +68,9 @@ var countdown_last_int := 4
 var banner_timer := 0.0
 var finish_position := 0
 var player_finished := false
+var session_best_lap := 0.0
+var sound_on := true
+var jp_font: FontFile
 
 # Input
 var touch_flags := {"left": false, "right": false, "gas": false, "brake": false, "nitro": false}
@@ -76,6 +88,9 @@ var hud_layer: CanvasLayer
 var pos_label: Label
 var lap_label: Label
 var time_label: Label
+var best_label: Label
+var title_best_label: Label
+var sound_btn: Button
 var speed_label: Label
 var banner_label: Label
 var countdown_label: Label
@@ -126,6 +141,8 @@ class Minimap:
 
 func _ready() -> void:
 	rng.seed = 20261223
+	_load_jp_font()
+	_load_best_lap()
 	_build_track_data()
 	_build_environment()
 	_build_track_meshes()
@@ -140,6 +157,40 @@ func _ready() -> void:
 		_run_selftest.call_deferred()
 	elif "--screenshot" in args:
 		_take_screenshot.call_deferred(args)
+
+
+func _load_jp_font() -> void:
+	var raw := Marshalls.base64_to_raw(JpFont.base64())
+	jp_font = FontFile.new()
+	jp_font.data = raw
+	jp_font.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+
+
+func _load_best_lap() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load("user://setouchi_gp.cfg") == OK:
+		var saved := float(cfg.get_value("records", "best_lap", 0.0))
+		session_best_lap = saved if saved > 10.0 else 0.0
+
+
+func _save_best_lap() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("records", "best_lap", session_best_lap)
+	cfg.save("user://setouchi_gp.cfg")
+
+
+func _note_best_lap(value: float) -> void:
+	# Ignore implausible values (e.g. teleports in the self-test).
+	if value > 10.0 and (session_best_lap == 0.0 or value < session_best_lap):
+		session_best_lap = value
+		_save_best_lap()
+
+
+func _set_sound(on: bool) -> void:
+	sound_on = on
+	AudioServer.set_bus_mute(0, not on)
+	if sound_btn != null:
+		sound_btn.text = "音: オン" if on else "音: オフ"
 
 
 # ------------------------------------------------------------------ track data
@@ -282,7 +333,7 @@ func _build_environment() -> void:
 	var env := WorldEnvironment.new()
 	var e := Environment.new()
 	e.background_mode = Environment.BG_COLOR
-	e.background_color = Color.html("#79bde8")
+	e.background_color = Color.html("#8fd0f2")
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	e.ambient_light_color = Color.html("#cfe6ff")
 	e.ambient_light_energy = 0.75
@@ -312,14 +363,16 @@ func _build_environment() -> void:
 	camera.position = cam_pos
 	camera.look_at(Vector3(0, 0, -110), Vector3.UP)
 
-	# Ground
-	var ground_mesh := PlaneMesh.new()
-	ground_mesh.size = Vector2(900, 900)
-	ground_mesh.material = _mat(Color.html("#4da653"))
-	var ground := MeshInstance3D.new()
-	ground.mesh = ground_mesh
-	ground.position.y = -0.05
-	add_child(ground)
+	# Sea all around, with a sandy-rimmed green island holding the circuit.
+	var sea_mesh := PlaneMesh.new()
+	sea_mesh.size = Vector2(1800, 1800)
+	sea_mesh.material = _mat(Color.html("#1d8fd1"))
+	var sea := MeshInstance3D.new()
+	sea.mesh = sea_mesh
+	sea.position.y = -0.55
+	add_child(sea)
+	_add_cylinder(self, Vector3(0, -0.42, 0), 205.0, 0.45, Color.html("#eed9a4"), 40)
+	_add_cylinder(self, Vector3(0, -0.24, 0), 196.0, 0.4, Color.html("#4da653"), 40)
 
 
 func _ribbon_mesh(inner: float, outer: float, y: float, color_a: Color, color_b: Color, alternate_every := 0) -> MeshInstance3D:
@@ -444,14 +497,22 @@ func _build_track_meshes() -> void:
 	gantry.position = start["pos"]
 	gantry.rotation.y = _yaw_of(st)
 	add_child(gantry)
-	_add_box(gantry, Vector3(-ROAD_HALF - 1.6, 3.4, 0), Vector3(0.8, 6.8, 0.8), Color.html("#2e7fe6"))
-	_add_box(gantry, Vector3(ROAD_HALF + 1.6, 3.4, 0), Vector3(0.8, 6.8, 0.8), Color.html("#2e7fe6"))
-	_add_box(gantry, Vector3(0, 7.1, 0), Vector3(2.0 * ROAD_HALF + 4.0, 1.5, 0.7), Color.html("#173a6b"))
-	for i in 8:
-		var col := Color.html("#ffffff") if i % 2 == 0 else Color.html("#1c1e24")
-		_add_box(gantry, Vector3(-7.0 + float(i) * 2.0, 7.1, 0.4), Vector3(2.0, 0.75, 0.1), col)
-		_add_box(gantry, Vector3(-7.0 + float(i) * 2.0, 6.35, 0.4), Vector3(2.0, 0.75, 0.1),
-			Color.html("#1c1e24") if i % 2 == 0 else Color.html("#ffffff"))
+	_add_box(gantry, Vector3(-ROAD_HALF - 1.6, 3.4, 0), Vector3(0.8, 6.8, 0.8), Color.html("#f5f5f5"))
+	_add_box(gantry, Vector3(ROAD_HALF + 1.6, 3.4, 0), Vector3(0.8, 6.8, 0.8), Color.html("#f5f5f5"))
+	_add_box(gantry, Vector3(0, 7.1, 0), Vector3(2.0 * ROAD_HALF + 4.0, 1.5, 0.7), NAVY)
+	_add_box(gantry, Vector3(0, 7.78, 0), Vector3(2.0 * ROAD_HALF + 4.0, 0.18, 0.74), YELLOW)
+	for side in [1.0, -1.0]:
+		var sign := Label3D.new()
+		sign.text = "瀬戸内グランプリ"
+		sign.font = jp_font
+		sign.font_size = 128
+		sign.pixel_size = 0.0075
+		sign.modulate = Color.WHITE
+		sign.outline_size = 10
+		sign.outline_modulate = NAVY
+		sign.position = Vector3(0, 7.08, 0.42 * side)
+		sign.rotation.y = 0.0 if side > 0.0 else PI
+		gantry.add_child(sign)
 
 
 func _dist_to_track(pos: Vector3) -> float:
@@ -471,8 +532,8 @@ func _build_decorations() -> void:
 	# Grass colour patches
 	var patch_colors := ["#54a856", "#67c168", "#7cc46a", "#a9c95e"]
 	for i in 90:
-		var pos := Vector3(rng.randf_range(-230, 230), 0, rng.randf_range(-230, 230))
-		if _dist_to_track(pos) < 17.0:
+		var pos := Vector3(rng.randf_range(-185, 185), 0, rng.randf_range(-185, 185))
+		if pos.length() > 182.0 or _dist_to_track(pos) < 17.0:
 			continue
 		var r := rng.randf_range(6.0, 16.0)
 		_add_cylinder(decor, pos + Vector3(0, 0.02, 0), r, 0.05,
@@ -495,8 +556,8 @@ func _build_decorations() -> void:
 	var guard := 0
 	while placed < 130 and guard < 900:
 		guard += 1
-		var pos := Vector3(rng.randf_range(-215, 215), 0, rng.randf_range(-215, 215))
-		if _dist_to_track(pos) < 16.0:
+		var pos := Vector3(rng.randf_range(-185, 185), 0, rng.randf_range(-185, 185))
+		if pos.length() > 180.0 or _dist_to_track(pos) < 16.0:
 			continue
 		placed += 1
 		var s := rng.randf_range(0.8, 1.5)
@@ -569,16 +630,75 @@ func _build_decorations() -> void:
 	var roof2 := _add_box(stand, Vector3(0, 11.2, 2.2), Vector3(32, 0.5, 10), Color.html("#2e7fe6"))
 	roof2.rotation.x = 0.16
 
-	# Mountains with snow caps
-	for i in 16:
-		var angle := TAU * float(i) / 16.0 + rng.randf_range(-0.1, 0.1)
-		var dist := rng.randf_range(285.0, 360.0)
+	# Distant green islands scattered over the sea
+	for i in 18:
+		var angle := TAU * float(i) / 18.0 + rng.randf_range(-0.12, 0.12)
+		var dist := rng.randf_range(300.0, 460.0)
 		var pos := Vector3(cos(angle) * dist, 0, sin(angle) * dist)
-		var h := rng.randf_range(55.0, 105.0)
-		var r := rng.randf_range(55.0, 90.0)
-		var rock := Color.html("#7d8aa0") if i % 2 == 0 else Color.html("#6d7f96")
-		_add_cone(decor, pos + Vector3(0, h / 2.0 - 2.0, 0), r, h, rock, 6)
-		_add_cone(decor, pos + Vector3(0, h - h * 0.16 - 2.0, 0), r * 0.34, h * 0.34, Color.html("#ffffff"), 6)
+		var h := rng.randf_range(26.0, 62.0)
+		var r := rng.randf_range(48.0, 95.0)
+		_add_cylinder(decor, pos + Vector3(0, -0.3, 0), r * 1.12, 1.2, Color.html("#eed9a4"), 9)
+		var green := Color.html("#3f9e57") if i % 2 == 0 else Color.html("#35934f")
+		_add_cone(decor, pos + Vector3(0, h / 2.0 - 2.0, 0), r, h, green, 7)
+		_add_cone(decor, pos + Vector3(r * 0.45, h * 0.28, r * 0.2), r * 0.55, h * 0.62, green, 7)
+
+	# Pale sparkle patches on the water
+	for i in 60:
+		var angle := rng.randf_range(0.0, TAU)
+		var dist := rng.randf_range(225.0, 520.0)
+		var pos := Vector3(cos(angle) * dist, -0.48, sin(angle) * dist)
+		_add_cylinder(decor, pos, rng.randf_range(6.0, 18.0), 0.06,
+			Color.html("#57b7e6") if i % 2 == 0 else Color.html("#7cc8ee"), 7)
+
+	# Lighthouses on the coast
+	for spot in [Vector3(158, 0, -128), Vector3(-168, 0, 96)]:
+		var light_house := Node3D.new()
+		light_house.position = spot
+		decor.add_child(light_house)
+		_add_cylinder(light_house, Vector3(0, 0.4, 0), 4.2, 0.8, Color.html("#d8c9a3"), 9)
+		for band in 4:
+			_add_cylinder(light_house, Vector3(0, 2.2 + float(band) * 3.1, 0),
+				2.5 - float(band) * 0.28, 3.1,
+				Color.html("#ffffff") if band % 2 == 0 else Color.html("#e63b2e"), 10)
+		_add_cylinder(light_house, Vector3(0, 15.0, 0), 1.7, 1.9, Color.html("#ffe9a3"), 8)
+		_add_cone(light_house, Vector3(0, 17.2, 0), 2.3, 2.6, NAVY, 8)
+
+	# A long bridge crossing the sea in the distance
+	var bridge := Node3D.new()
+	bridge.position = Vector3(0, 0, -285)
+	decor.add_child(bridge)
+	_add_box(bridge, Vector3(0, 13, 0), Vector3(430, 2.2, 9), Color.html("#dfe6ef"))
+	_add_box(bridge, Vector3(0, 14.4, -4.2), Vector3(430, 0.7, 0.5), YELLOW)
+	_add_box(bridge, Vector3(0, 14.4, 4.2), Vector3(430, 0.7, 0.5), YELLOW)
+	for tx in [-120.0, 120.0]:
+		_add_box(bridge, Vector3(tx, 26, -3.4), Vector3(3.2, 52, 3.2), Color.html("#f5f5f5"))
+		_add_box(bridge, Vector3(tx, 26, 3.4), Vector3(3.2, 52, 3.2), Color.html("#f5f5f5"))
+		_add_box(bridge, Vector3(tx, 44, 0), Vector3(3.0, 2.6, 10), Color.html("#f5f5f5"))
+		for k in range(-5, 6):
+			if k == 0:
+				continue
+			var cable := _add_box(bridge, Vector3(tx + float(k) * 19.0, 31.0 - absf(float(k)) * 2.4, 0),
+				Vector3(0.35, 34.0 - absf(float(k)) * 3.4, 0.35), Color.html("#9fb6cc"))
+			cable.rotation.z = float(k) * 0.09
+
+	# Little sailboats on the water
+	for i in 9:
+		var angle := rng.randf_range(0.0, TAU)
+		var dist := rng.randf_range(240.0, 400.0)
+		var boat := Node3D.new()
+		boat.position = Vector3(cos(angle) * dist, -0.2, sin(angle) * dist)
+		boat.rotation.y = rng.randf_range(0.0, TAU)
+		decor.add_child(boat)
+		_add_box(boat, Vector3(0, 0.7, 0), Vector3(2.4, 1.1, 7.0), Color.html("#ffffff"))
+		_add_box(boat, Vector3(0, 1.35, 0), Vector3(2.6, 0.35, 7.2), Color.html("#e63b2e"))
+		_add_cylinder(boat, Vector3(0, 4.6, 0), 0.16, 7.0, Color.html("#8a5a33"), 6)
+		var sail := PrismMesh.new()
+		sail.size = Vector3(0.18, 5.6, 3.4)
+		sail.material = _mat(Color.html("#ffffff"))
+		var sail_inst := MeshInstance3D.new()
+		sail_inst.mesh = sail
+		sail_inst.position = Vector3(0, 4.9, 1.4)
+		boat.add_child(sail_inst)
 
 	# Clouds
 	for i in 15:
@@ -700,51 +820,79 @@ func _place_car(car: Dictionary, pos: Vector3, yaw: float, steer: float, wheel_s
 # ------------------------------------------------------------------------- HUD
 
 func _make_label(parent: Control, text: String, size: int, pos: Vector2, color := Color.WHITE,
-		align := HORIZONTAL_ALIGNMENT_LEFT) -> Label:
+		align := HORIZONTAL_ALIGNMENT_LEFT, outline := 8) -> Label:
 	var label := Label.new()
 	label.text = text
 	label.position = pos
+	if jp_font != null:
+		label.add_theme_font_override("font", jp_font)
 	label.add_theme_font_size_override("font_size", size)
 	label.add_theme_color_override("font_color", color)
-	label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.65))
-	label.add_theme_constant_override("outline_size", 8)
+	if outline > 0:
+		label.add_theme_color_override("font_outline_color", Color(0.02, 0.08, 0.18, 0.75))
+		label.add_theme_constant_override("outline_size", outline)
 	label.horizontal_alignment = align
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(label)
 	return label
 
 
+func _hud_chip(label: Label) -> void:
+	var s := StyleBoxFlat.new()
+	s.bg_color = NAVY_PANEL
+	s.set_corner_radius_all(12)
+	s.set_content_margin_all(6)
+	label.add_theme_stylebox_override("normal", s)
+
+
 func _panel_style(bg: Color) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	s.bg_color = bg
-	s.set_corner_radius_all(16)
-	s.set_content_margin_all(22)
+	s.set_corner_radius_all(22)
+	s.content_margin_left = 30
+	s.content_margin_right = 30
+	s.content_margin_top = 16
+	s.content_margin_bottom = 26
+	s.shadow_color = Color(0.02, 0.08, 0.18, 0.35)
+	s.shadow_size = 10
+	s.shadow_offset = Vector2(0, 4)
 	return s
 
 
 func _make_button(parent: Control, text: String, rect: Rect2, font_size: int,
-		bg: Color) -> Button:
+		bg: Color, font_color := Color.WHITE) -> Button:
 	var button := Button.new()
 	button.text = text
 	button.position = rect.position
 	button.size = rect.size
 	button.focus_mode = Control.FOCUS_NONE
+	if jp_font != null:
+		button.add_theme_font_override("font", jp_font)
 	button.add_theme_font_size_override("font_size", font_size)
-	button.add_theme_color_override("font_color", Color.WHITE)
-	button.add_theme_color_override("font_hover_color", Color.WHITE)
-	button.add_theme_color_override("font_pressed_color", Color.WHITE)
+	button.add_theme_color_override("font_color", font_color)
+	button.add_theme_color_override("font_hover_color", font_color)
+	button.add_theme_color_override("font_pressed_color", font_color)
 	var normal := StyleBoxFlat.new()
 	normal.bg_color = bg
 	normal.set_corner_radius_all(14)
 	normal.set_border_width_all(2)
 	normal.border_color = Color(1, 1, 1, 0.55)
 	var pressed := normal.duplicate() as StyleBoxFlat
-	pressed.bg_color = bg.lightened(0.35)
+	pressed.bg_color = bg.lightened(0.18)
 	button.add_theme_stylebox_override("normal", normal)
 	button.add_theme_stylebox_override("hover", normal)
 	button.add_theme_stylebox_override("pressed", pressed)
 	parent.add_child(button)
 	return button
+
+
+func _card_top_line(parent: Control, color: Color, width: float) -> void:
+	var line := ColorRect.new()
+	line.color = color
+	line.custom_minimum_size = Vector2(width, 10)
+	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(line)
 
 
 func _build_hud() -> void:
@@ -755,48 +903,67 @@ func _build_hud() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud_layer.add_child(root)
 
-	pos_label = _make_label(root, "6th", 54, Vector2(24, 10), Color.html("#ffd84d"))
-	lap_label = _make_label(root, "LAP 1/3", 30, Vector2(26, 74))
-	time_label = _make_label(root, "0:00.0", 36, Vector2(476, 12), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
-	time_label.size = Vector2(200, 50)
-	auto_label = _make_label(root, "", 20, Vector2(26, 112), Color.html("#9fe8ff"))
-	wrong_way_label = _make_label(root, "WRONG WAY!", 40, Vector2(376, 120), Color.html("#ff5a4d"),
-		HORIZONTAL_ALIGNMENT_CENTER)
-	wrong_way_label.size = Vector2(400, 56)
-	wrong_way_label.visible = false
-	banner_label = _make_label(root, "", 64, Vector2(276, 170), Color.html("#ffd84d"),
-		HORIZONTAL_ALIGNMENT_CENTER)
-	banner_label.size = Vector2(600, 90)
-	countdown_label = _make_label(root, "", 150, Vector2(426, 190), Color.WHITE,
-		HORIZONTAL_ALIGNMENT_CENTER)
-	countdown_label.size = Vector2(300, 200)
+	# Position / lap chips (top left)
+	pos_label = _make_label(root, "6位 / 6", 44, Vector2(20, 14), YELLOW, HORIZONTAL_ALIGNMENT_CENTER, 0)
+	pos_label.size = Vector2(176, 62)
+	_hud_chip(pos_label)
+	lap_label = _make_label(root, "周回 1 / 3", 27, Vector2(20, 84), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 0)
+	lap_label.size = Vector2(176, 46)
+	_hud_chip(lap_label)
+	auto_label = _make_label(root, "", 19, Vector2(20, 138), Color.html("#9fe8ff"))
+	auto_label.size = Vector2(220, 28)
 
-	speed_label = _make_label(root, "0 km/h", 46, Vector2(872, 512), Color.WHITE,
-		HORIZONTAL_ALIGNMENT_RIGHT)
-	speed_label.size = Vector2(256, 60)
-	var nitro_caption := _make_label(root, "NITRO", 18, Vector2(872, 576), Color.html("#9fe8ff"), HORIZONTAL_ALIGNMENT_RIGHT)
-	nitro_caption.size = Vector2(70, 26)
+	# Time / best lap chips (top center)
+	time_label = _make_label(root, "タイム 0:00.0", 30, Vector2(416, 12), Color.WHITE,
+		HORIZONTAL_ALIGNMENT_CENTER, 0)
+	time_label.size = Vector2(320, 50)
+	_hud_chip(time_label)
+	best_label = _make_label(root, "ベスト周 --:--.-", 22, Vector2(446, 68), Color.html("#ffe9a3"),
+		HORIZONTAL_ALIGNMENT_CENTER, 0)
+	best_label.size = Vector2(260, 38)
+	_hud_chip(best_label)
+
+	wrong_way_label = _make_label(root, "逆走中！", 42, Vector2(376, 128), Color.html("#ff5a4d"),
+		HORIZONTAL_ALIGNMENT_CENTER)
+	wrong_way_label.size = Vector2(400, 58)
+	wrong_way_label.visible = false
+	banner_label = _make_label(root, "", 62, Vector2(276, 180), YELLOW, HORIZONTAL_ALIGNMENT_CENTER)
+	banner_label.size = Vector2(600, 92)
+	countdown_label = _make_label(root, "", 140, Vector2(326, 200), Color.WHITE,
+		HORIZONTAL_ALIGNMENT_CENTER)
+	countdown_label.size = Vector2(500, 200)
+
+	# Speed + boost gauge (bottom right, clear of the driving buttons)
+	speed_label = _make_label(root, "0 km/h", 44, Vector2(884, 408), Color.WHITE,
+		HORIZONTAL_ALIGNMENT_RIGHT, 0)
+	speed_label.size = Vector2(248, 56)
+	_hud_chip(speed_label)
+	var nitro_caption := _make_label(root, "ブースト", 20, Vector2(884, 520), Color.html("#9fe8ff"),
+		HORIZONTAL_ALIGNMENT_LEFT, 0)
+	nitro_caption.size = Vector2(100, 30)
 	nitro_bar = ProgressBar.new()
-	nitro_bar.position = Vector2(950, 578)
-	nitro_bar.size = Vector2(178, 20)
+	nitro_bar.position = Vector2(884, 552)
+	nitro_bar.size = Vector2(248, 22)
 	nitro_bar.min_value = 0
 	nitro_bar.max_value = 100
 	nitro_bar.value = nitro
 	nitro_bar.show_percentage = false
 	nitro_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var bar_bg := StyleBoxFlat.new()
-	bar_bg.bg_color = Color(0, 0, 0, 0.45)
-	bar_bg.set_corner_radius_all(8)
+	bar_bg.bg_color = Color(0.02, 0.08, 0.18, 0.6)
+	bar_bg.set_corner_radius_all(9)
+	bar_bg.set_border_width_all(2)
+	bar_bg.border_color = Color(1, 1, 1, 0.5)
 	var bar_fill := StyleBoxFlat.new()
-	bar_fill.bg_color = Color.html("#35b6ff")
-	bar_fill.set_corner_radius_all(8)
+	bar_fill.bg_color = YELLOW
+	bar_fill.set_corner_radius_all(9)
 	nitro_bar.add_theme_stylebox_override("background", bar_bg)
 	nitro_bar.add_theme_stylebox_override("fill", bar_fill)
 	root.add_child(nitro_bar)
 
 	# Minimap (normalized track outline)
 	minimap = Minimap.new()
-	minimap.position = Vector2(972, 64)
+	minimap.position = Vector2(968, 64)
 	minimap.size = Vector2(164, 164)
 	minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var min_x := 1e9
@@ -819,92 +986,119 @@ func _build_hud() -> void:
 	minimap.set_meta("bounds", Vector4(min_x, max_x, min_z, max_z))
 	root.add_child(minimap)
 
-	race_hud = [pos_label, lap_label, time_label, speed_label, nitro_bar, minimap, auto_label, nitro_caption]
+	race_hud = [pos_label, lap_label, time_label, best_label, speed_label, nitro_bar,
+		minimap, auto_label, nitro_caption]
 	# Pause + reset buttons (top right)
-	var pause_btn := _make_button(root, "II", Rect2(1080, 12, 56, 44), 24, Color(0.08, 0.14, 0.24, 0.75))
-	pause_btn.pressed.connect(_on_pause_button)
-	touch_controls.append(pause_btn)
-	var reset_btn := _make_button(root, "RESET", Rect2(972, 12, 100, 44), 20, Color(0.08, 0.14, 0.24, 0.75))
+	var reset_btn := _make_button(root, "復帰", Rect2(884, 12, 96, 44), 22, NAVY_PANEL)
 	reset_btn.pressed.connect(func() -> void:
 		if state == State.RACING:
 			_reset_to_track())
 	touch_controls.append(reset_btn)
+	var pause_btn := _make_button(root, "一時停止", Rect2(990, 12, 142, 44), 22, NAVY_PANEL)
+	pause_btn.pressed.connect(_on_pause_button)
+	touch_controls.append(pause_btn)
 
 	# Touch driving buttons
 	var btn_defs := [
 		["left", "<", Rect2(24, 516, 104, 104)],
 		["right", ">", Rect2(144, 516, 104, 104)],
-		["brake", "BRAKE", Rect2(648, 528, 104, 92)],
-		["nitro", "NITRO", Rect2(764, 440, 104, 80)],
-		["gas", "GAS", Rect2(764, 528, 104, 92)],
+		["brake", "ブレーキ", Rect2(648, 528, 104, 92)],
+		["nitro", "ブースト", Rect2(764, 440, 104, 80)],
+		["gas", "アクセル", Rect2(764, 528, 104, 92)],
 	]
 	for def in btn_defs:
-		var b := _make_button(root, def[1], def[2], 30 if def[1].length() == 1 else 22,
-			Color(0.08, 0.14, 0.24, 0.55))
+		var b := _make_button(root, def[1], def[2], 34 if def[1].length() == 1 else 21,
+			Color(0.04, 0.14, 0.30, 0.55))
 		var flag: String = def[0]
 		b.button_down.connect(func() -> void: touch_flags[flag] = true)
 		b.button_up.connect(func() -> void: touch_flags[flag] = false)
 		touch_controls.append(b)
 
-	# Title panel
+	# Title card: white rounded card with a yellow top line, like the reference.
 	title_panel = PanelContainer.new()
-	title_panel.position = Vector2(296, 118)
-	title_panel.size = Vector2(560, 380)
-	title_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.05, 0.12, 0.24, 0.88)))
+	title_panel.position = Vector2(266, 66)
+	title_panel.size = Vector2(620, 492)
+	title_panel.add_theme_stylebox_override("panel", _panel_style(Color(1, 1, 1, 0.97)))
 	root.add_child(title_panel)
 	var tv := VBoxContainer.new()
-	tv.add_theme_constant_override("separation", 12)
+	tv.add_theme_constant_override("separation", 10)
 	title_panel.add_child(tv)
-	var title := _make_label(tv, "LOW POLY RACER", 56, Vector2.ZERO, Color.html("#ffd84d"),
-		HORIZONTAL_ALIGNMENT_CENTER)
-	title.custom_minimum_size = Vector2(516, 74)
-	var sub := _make_label(tv, "Race 5 rivals over 3 laps!", 26, Vector2.ZERO, Color.WHITE,
-		HORIZONTAL_ALIGNMENT_CENTER)
-	sub.custom_minimum_size = Vector2(516, 38)
+	_card_top_line(tv, YELLOW, 560)
+	var title := _make_label(tv, "瀬戸内グランプリ", 56, Vector2.ZERO, NAVY,
+		HORIZONTAL_ALIGNMENT_CENTER, 0)
+	title.custom_minimum_size = Vector2(560, 78)
+	var sub := _make_label(tv, "海と島々を駆け抜ける 3周のスプリントレース", 24, Vector2.ZERO,
+		Color.html("#1d6fb8"), HORIZONTAL_ALIGNMENT_CENTER, 0)
+	sub.custom_minimum_size = Vector2(560, 38)
+	var desc := _make_label(tv,
+		"ライバル5台と競いながら、瀬戸内のコースを3周しよう。\nカーブで減速し、直線でブーストを使いこなすのが勝利の鍵だ。",
+		20, Vector2.ZERO, Color.html("#33475e"), HORIZONTAL_ALIGNMENT_CENTER, 0)
+	desc.custom_minimum_size = Vector2(560, 64)
 	var help := _make_label(tv,
-		"PC: Arrows / WASD drive, Space = nitro\nR = back on track, P = pause, T = auto gas\nPhone: on-screen buttons",
-		21, Vector2.ZERO, Color.html("#cfe6ff"), HORIZONTAL_ALIGNMENT_CENTER)
-	help.custom_minimum_size = Vector2(516, 92)
-	var start_btn := _make_button(tv, "START RACE", Rect2(0, 0, 516, 72), 34, Color.html("#2ec46a"))
-	start_btn.custom_minimum_size = Vector2(516, 72)
+		"操作: ← → / A・D ハンドル、↑ / W アクセル、↓ / S ブレーキ\nShift / Space ブースト、R コース復帰、P 一時停止\nスマホは画面のボタンで操作できます",
+		19, Vector2.ZERO, Color.html("#5a6f86"), HORIZONTAL_ALIGNMENT_CENTER, 0)
+	help.custom_minimum_size = Vector2(560, 84)
+	title_best_label = _make_label(tv, "ベスト周 --:--.-", 21, Vector2.ZERO, Color.html("#b8860b"),
+		HORIZONTAL_ALIGNMENT_CENTER, 0)
+	title_best_label.custom_minimum_size = Vector2(560, 32)
+	var start_btn := _make_button(tv, "レース開始", Rect2(0, 0, 560, 74), 34, YELLOW, NAVY)
+	start_btn.custom_minimum_size = Vector2(560, 74)
 	start_btn.pressed.connect(func() -> void: start_race(false))
+	sound_btn = _make_button(tv, "音: オン", Rect2(0, 0, 560, 48), 22,
+		Color.html("#dceefb"), NAVY)
+	sound_btn.custom_minimum_size = Vector2(560, 48)
+	sound_btn.pressed.connect(func() -> void:
+		_set_sound(not sound_on)
+		_play_sound("click"))
 
-	# Pause panel
+	# Pause modal: white rounded card with a red top line.
 	pause_panel = PanelContainer.new()
-	pause_panel.position = Vector2(376, 190)
-	pause_panel.size = Vector2(400, 260)
-	pause_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.05, 0.12, 0.24, 0.9)))
+	pause_panel.position = Vector2(356, 116)
+	pause_panel.size = Vector2(440, 400)
+	pause_panel.add_theme_stylebox_override("panel", _panel_style(Color(1, 1, 1, 0.97)))
 	root.add_child(pause_panel)
 	var pv := VBoxContainer.new()
 	pv.add_theme_constant_override("separation", 14)
 	pause_panel.add_child(pv)
-	var paused_label := _make_label(pv, "PAUSED", 44, Vector2.ZERO, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
-	paused_label.custom_minimum_size = Vector2(356, 60)
-	var resume_btn := _make_button(pv, "RESUME", Rect2(0, 0, 356, 60), 28, Color.html("#2ec46a"))
-	resume_btn.custom_minimum_size = Vector2(356, 60)
+	_card_top_line(pv, Color.html("#e63b2e"), 380)
+	var paused_label := _make_label(pv, "一時停止", 44, Vector2.ZERO, NAVY,
+		HORIZONTAL_ALIGNMENT_CENTER, 0)
+	paused_label.custom_minimum_size = Vector2(380, 62)
+	var resume_btn := _make_button(pv, "レースに戻る", Rect2(0, 0, 380, 64), 28, YELLOW, NAVY)
+	resume_btn.custom_minimum_size = Vector2(380, 64)
 	resume_btn.pressed.connect(toggle_pause)
-	var restart_btn := _make_button(pv, "RESTART", Rect2(0, 0, 356, 60), 28, Color.html("#e68a2e"))
-	restart_btn.custom_minimum_size = Vector2(356, 60)
+	var restart_btn := _make_button(pv, "最初からやり直す", Rect2(0, 0, 380, 60), 25,
+		Color.html("#dceefb"), NAVY)
+	restart_btn.custom_minimum_size = Vector2(380, 60)
 	restart_btn.pressed.connect(func() -> void: start_race(false))
+	var pause_title_btn := _make_button(pv, "タイトルへ", Rect2(0, 0, 380, 60), 25,
+		Color.html("#dceefb"), NAVY)
+	pause_title_btn.custom_minimum_size = Vector2(380, 60)
+	pause_title_btn.pressed.connect(_back_to_title)
 	pause_panel.visible = false
 
-	# Finish panel
+	# Finish card
 	finish_panel = PanelContainer.new()
-	finish_panel.position = Vector2(326, 150)
-	finish_panel.size = Vector2(500, 340)
-	finish_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.05, 0.12, 0.24, 0.9)))
+	finish_panel.position = Vector2(316, 116)
+	finish_panel.size = Vector2(520, 416)
+	finish_panel.add_theme_stylebox_override("panel", _panel_style(Color(1, 1, 1, 0.97)))
 	root.add_child(finish_panel)
 	var fv := VBoxContainer.new()
 	fv.add_theme_constant_override("separation", 12)
 	finish_panel.add_child(fv)
-	finish_title = _make_label(fv, "FINISH!", 52, Vector2.ZERO, Color.html("#ffd84d"),
-		HORIZONTAL_ALIGNMENT_CENTER)
-	finish_title.custom_minimum_size = Vector2(456, 70)
-	finish_detail = _make_label(fv, "", 26, Vector2.ZERO, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
-	finish_detail.custom_minimum_size = Vector2(456, 120)
-	var again_btn := _make_button(fv, "RACE AGAIN", Rect2(0, 0, 456, 68), 32, Color.html("#2ec46a"))
-	again_btn.custom_minimum_size = Vector2(456, 68)
+	_card_top_line(fv, YELLOW, 460)
+	finish_title = _make_label(fv, "ゴール！", 52, Vector2.ZERO, NAVY, HORIZONTAL_ALIGNMENT_CENTER, 0)
+	finish_title.custom_minimum_size = Vector2(460, 72)
+	finish_detail = _make_label(fv, "", 26, Vector2.ZERO, Color.html("#33475e"),
+		HORIZONTAL_ALIGNMENT_CENTER, 0)
+	finish_detail.custom_minimum_size = Vector2(460, 118)
+	var again_btn := _make_button(fv, "もう一度レース", Rect2(0, 0, 460, 68), 30, YELLOW, NAVY)
+	again_btn.custom_minimum_size = Vector2(460, 68)
 	again_btn.pressed.connect(func() -> void: start_race(false))
+	var finish_title_btn := _make_button(fv, "タイトルへ", Rect2(0, 0, 460, 56), 24,
+		Color.html("#dceefb"), NAVY)
+	finish_title_btn.custom_minimum_size = Vector2(460, 56)
+	finish_title_btn.pressed.connect(_back_to_title)
 	finish_panel.visible = false
 
 
@@ -980,7 +1174,7 @@ func _make_engine_loop() -> AudioStreamWAV:
 
 
 func _play_sound(sound_name: String, pitch := 1.0) -> void:
-	if not sounds.has(sound_name):
+	if not sound_on or not sounds.has(sound_name):
 		return
 	var p: AudioStreamPlayer = audio_players[audio_index]
 	audio_index = (audio_index + 1) % audio_players.size()
@@ -1046,7 +1240,16 @@ func _show_title() -> void:
 		(el as Control).visible = false
 	if engine_player.playing:
 		engine_player.stop()
+	if title_best_label != null:
+		title_best_label.text = "ベスト周 " + (_format_time(session_best_lap)
+			if session_best_lap > 0.0 else "--:--.-")
 	_update_hud()
+
+
+func _back_to_title() -> void:
+	_play_sound("click")
+	_reset_grid()
+	_show_title()
 
 
 func start_race(skip_countdown: bool) -> void:
@@ -1109,11 +1312,11 @@ func _finish_race() -> void:
 	if engine_player.playing:
 		engine_player.stop()
 	_play_sound("finish")
-	var ordinal := _ordinal(finish_position)
-	finish_title.text = "FINISH  " + ordinal + "!"
+	_note_best_lap(best_lap)
+	finish_title.text = "ゴール！ %d位" % finish_position
 	var best_text := _format_time(best_lap) if best_lap > 0.0 else "--:--.-"
-	finish_detail.text = "Position: %s of 6\nTotal time: %s\nBest lap: %s" % [
-		ordinal, _format_time(race_time), best_text]
+	finish_detail.text = "順位: %d位 / 6\nタイム: %s\nベスト周: %s" % [
+		finish_position, _format_time(race_time), best_text]
 	finish_panel.visible = true
 	for flame in player["flames"]:
 		(flame as MeshInstance3D).visible = false
@@ -1163,6 +1366,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_T:
 				auto_accel = not auto_accel
 				_play_sound("click")
+			KEY_M:
+				_set_sound(not sound_on)
 
 
 func _read_input() -> Dictionary:
@@ -1209,7 +1414,7 @@ func _physics_process(delta: float) -> void:
 				_play_sound("beep")
 			if countdown <= 0.0:
 				state = State.RACING
-				countdown_label.text = "GO!"
+				countdown_label.text = "スタート！"
 				banner_timer = 0.9
 				_play_sound("go")
 				engine_player.play()
@@ -1218,7 +1423,7 @@ func _physics_process(delta: float) -> void:
 			lap_time += delta
 			_update_player(delta)
 			_update_rivals(delta)
-			if countdown_label.text == "GO!" and banner_timer <= 0.0:
+			if countdown_label.text == "スタート！" and banner_timer <= 0.0:
 				countdown_label.text = ""
 		State.FINISHED:
 			# Coast to a stop behind the result panel.
@@ -1338,10 +1543,11 @@ func _update_player_progress() -> void:
 		if best_lap == 0.0 or last_lap < best_lap:
 			best_lap = last_lap
 		_play_sound("lap")
+		_note_best_lap(best_lap)
 		if player_lap == TOTAL_LAPS:
-			_show_banner("FINAL LAP!")
+			_show_banner("最終ラップ！")
 		else:
-			_show_banner("LAP %d" % player_lap)
+			_show_banner("%d周目！" % player_lap)
 	if player_progress >= track_length * TOTAL_LAPS and state == State.RACING:
 		last_lap = lap_time
 		if best_lap == 0.0 or last_lap < best_lap:
@@ -1434,12 +1640,14 @@ func _process(delta: float) -> void:
 func _update_hud() -> void:
 	if pos_label == null:
 		return
-	pos_label.text = _ordinal(_current_position())
-	lap_label.text = "LAP %d/%d" % [player_lap, TOTAL_LAPS]
-	time_label.text = _format_time(race_time)
+	pos_label.text = "%d位 / 6" % _current_position()
+	lap_label.text = "周回 %d / %d" % [player_lap, TOTAL_LAPS]
+	time_label.text = "タイム " + _format_time(race_time)
+	var shown_best := best_lap if best_lap > 0.0 else session_best_lap
+	best_label.text = "ベスト周 " + (_format_time(shown_best) if shown_best > 0.0 else "--:--.-")
 	speed_label.text = "%d km/h" % int(round(absf(player_speed) * 3.6))
 	nitro_bar.value = nitro
-	auto_label.text = "AUTO GAS ON (T)" if auto_accel else ""
+	auto_label.text = "オートアクセル ON" if auto_accel else ""
 	var tangent: Vector3 = track_tangents[player_nearest_idx]
 	wrong_way_label.visible = state == State.RACING and player_speed > 6.0 \
 		and _forward_of(player_yaw).dot(tangent) < -0.35
@@ -1536,6 +1744,19 @@ func _run_selftest() -> void:
 	if finish_position < 1 or finish_position > 6:
 		_selftest_fail("finish position out of range")
 		return
+	# Sound toggle and back-to-title
+	_set_sound(false)
+	if not AudioServer.is_bus_mute(0):
+		_selftest_fail("sound off did not mute the audio bus")
+		return
+	_set_sound(true)
+	if AudioServer.is_bus_mute(0):
+		_selftest_fail("sound on did not unmute the audio bus")
+		return
+	_back_to_title()
+	if state != State.TITLE or not title_panel.visible:
+		_selftest_fail("back to title did not show the title screen")
+		return
 	# Restart resets everything
 	test_override.clear()
 	start_race(true)
@@ -1564,6 +1785,16 @@ func _take_screenshot(args: PackedStringArray) -> void:
 	if "--title" in args:
 		title_angle = 2.4
 		await get_tree().create_timer(0.5).timeout
+	elif "--gantry" in args:
+		start_race(true)
+		_teleport_player(-28.0, 24.0)
+		await get_tree().create_timer(0.35).timeout
+	elif "--pause" in args:
+		start_race(true)
+		_teleport_player(track_length * 0.4, 30.0)
+		await get_tree().create_timer(0.4).timeout
+		toggle_pause()
+		await get_tree().create_timer(0.3).timeout
 	else:
 		start_race(true)
 		_teleport_player(track_length * 1.07, 36.0)
